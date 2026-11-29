@@ -1,10 +1,12 @@
 #pragma once
 
-#include "shared_protocol.h" // Masih dibikin
+#include "shared_protocol.h"
 #include <cstdint>
 #include <cstring>
 
-// Konfigurasi sensor dan sistem
+// ==================================================================================
+// Konfigurasi Sensor dan Sistem
+// ==================================================================================
 struct SensorConfig {
     const char* zoneId;
     int wGas;
@@ -18,7 +20,9 @@ struct SensorConfig {
     uint32_t intTimeoutMs;
 };
 
+// ==================================================================================
 // Output status lokal, daya, dan transmisi sensor
+// ==================================================================================
 struct SensorOutputs {
     uint16_t targetCpuMhz;
     bool wifiSleep;
@@ -32,7 +36,9 @@ struct SensorOutputs {
     bool calibrating;
 };
 
+// ==================================================================================
 // Logic inti node sensor (state, kalibrasi, power, & telemetri)
+// ==================================================================================
 class SensorLogic {
 public:
     explicit SensorLogic(const SensorConfig& cfg)
@@ -62,7 +68,9 @@ public:
         std::memset(&pendingAlertMsg_, 0, sizeof(pendingAlertMsg_));
     }
 
+    // ==================================================================================
     // Mulai fase kalibrasi baseline MQ-2
+    // ==================================================================================
     void startCalibration(uint32_t nowMs) {
         calibrating_ = true;
         calibStartMs_ = nowMs;
@@ -70,7 +78,9 @@ public:
         calibCount_ = 0;
     }
 
+    // ==================================================================================
     // Proses pembacaan sensor berkala dan evaluasi state (SAFE/WARNING/CRITICAL)
+    // ==================================================================================
     void feedReading(int mq2AvgRaw, bool flameActive, float temp, float hum, uint32_t nowMs) {
         gasRaw_ = mq2AvgRaw;
         flame_ = flameActive;
@@ -123,7 +133,9 @@ public:
         }
     }
 
+    // ==================================================================================
     // Trigger emergency dari ISR panic button
+    // ==================================================================================
     void onPanicTrigger(uint32_t nowMs) {
         (void)nowMs;
         criticalLatched_ = true;
@@ -133,7 +145,9 @@ public:
         queueAlert(REASON_PANIC);
     }
 
+    // ==================================================================================
     // Trigger emergency dari ISR sensor api
+    // ==================================================================================
     void onFlameTrigger(uint32_t nowMs) {
         (void)nowMs;
         flame_ = true;
@@ -144,14 +158,18 @@ public:
         queueAlert(REASON_FLAME);
     }
 
+    // ==================================================================================
     // Catat heartbeat dari node intermediate (kembali ke MODE_NORMAL)
+    // ==================================================================================
     void onIntHeartbeat(uint32_t nowMs) {
         hasIntHeartbeat_ = true;
         lastIntHeartbeatMs_ = nowMs;
         opMode_ = MODE_NORMAL;
     }
 
+    // ==================================================================================
     // Apply perintah ACK, RESET, atau CALIBRATE_MQ dari mesh
+    // ==================================================================================
     void applyCommand(CmdType cmd, uint32_t nowMs) {
         if (cmd == CMD_ACK) {
             ackMuted_ = true;
@@ -175,7 +193,9 @@ public:
         }
     }
 
+    // ==================================================================================
     // Update timer (kalibrasi, eco cooldown, & timeout intermediate)
+    // ==================================================================================
     void tick(uint32_t nowMs) {
         if (calibrating_ && (nowMs - calibStartMs_ >= cfg_.calibDurationMs)) {
             if (calibCount_ > 0) {
@@ -194,13 +214,17 @@ public:
         }
     }
 
+    // ==================================================================================
     // Getter status kalibrasi, baseline, dan sinkronisasi
+    // ==================================================================================
     int getGasBaseline() const { return gasBaseline_; }
     int getGasDelta() const { return gasDelta_; }
     bool isCalibrating() const { return calibrating_; }
     bool isSynced() const { return synced_; }
 
+    // ==================================================================================
     // Apply snapshot state dari mesh saat node baru menyala/terhubung ulang
+    // ==================================================================================
     bool applySyncSnapshot(const SyncSnapshotMsg& snap, uint32_t nowMs) {
         (void)nowMs;
         bool isB = (std::strcmp(cfg_.zoneId, "ZONE_B") == 0);
@@ -222,7 +246,9 @@ public:
         return stoppedCalib;
     }
 
+    // ==================================================================================
     // Ambil paket alert darurat yang menunggu dikirim
+    // ==================================================================================
     bool hasPendingAlert(AlertMsg& out) {
         if (!pendingAlert_) return false;
         out = pendingAlertMsg_;
@@ -230,7 +256,9 @@ public:
         return true;
     }
 
+    // ==================================================================================
     // Buat paket telemetri secara berkala
+    // ==================================================================================
     TelemetryMsg buildTelemetry() {
         TelemetryMsg m{};
         copyFixedStr(m.zone, sizeof(m.zone), cfg_.zoneId);
@@ -246,7 +274,9 @@ public:
         return m;
     }
 
+    // ==================================================================================
     // Ambil ringkasan output aktuator, daya CPU, dan interval kirim
+    // ==================================================================================
     SensorOutputs getOutputs() const {
         SensorOutputs out{};
         out.targetCpuMhz = ecoMode_ ? 80 : 240;
@@ -261,34 +291,39 @@ public:
         out.calibrating = calibrating_;
         return out;
     }
+    
+    // ==================================================================================
+    // Private attribute kelas
+    // ==================================================================================
+    private:
+        SensorConfig cfg_;
+        int gasBaseline_;
+        int gasRaw_;
+        int gasDelta_;
+        bool flame_;
+        float temp_;
+        float hum_;
+        bool calibrating_;
+        uint32_t calibStartMs_;
+        int64_t calibSum_;
+        uint32_t calibCount_;
+        bool criticalLatched_;
+        bool warningActive_;
+        bool ackMuted_;
+        bool ecoMode_;
+        bool cooldownActive_;
+        uint32_t cooldownStartMs_;
+        bool hasIntHeartbeat_;
+        uint32_t lastIntHeartbeatMs_;
+        OpMode opMode_;
+        bool pendingAlert_;
+        AlertMsg pendingAlertMsg_;
+        uint32_t seq_;
+        bool synced_;
 
-private:
-    SensorConfig cfg_;
-    int gasBaseline_;
-    int gasRaw_;
-    int gasDelta_;
-    bool flame_;
-    float temp_;
-    float hum_;
-    bool calibrating_;
-    uint32_t calibStartMs_;
-    int64_t calibSum_;
-    uint32_t calibCount_;
-    bool criticalLatched_;
-    bool warningActive_;
-    bool ackMuted_;
-    bool ecoMode_;
-    bool cooldownActive_;
-    uint32_t cooldownStartMs_;
-    bool hasIntHeartbeat_;
-    uint32_t lastIntHeartbeatMs_;
-    OpMode opMode_;
-    bool pendingAlert_;
-    AlertMsg pendingAlertMsg_;
-    uint32_t seq_;
-    bool synced_;
-
+    // ==================================================================================
     // Daftarkan pesan alert darurat ke queue dengan sequence number baru
+    // ==================================================================================
     void queueAlert(AlertReason reason) {
         copyFixedStr(pendingAlertMsg_.zone, sizeof(pendingAlertMsg_.zone), cfg_.zoneId);
         pendingAlertMsg_.reason = reason;
