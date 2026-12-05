@@ -1,5 +1,4 @@
 #include <Arduino.h>
-<<<<<<< HEAD
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <tcpip_adapter.h>
@@ -475,22 +474,3 @@ void setup() {
 void loop() {
     vTaskDelay(pdMS_TO_TICKS(1000));
 }
-=======
-
-// put function declarations here:
-int myFunction(int, int);
-
-void setup() {
-  // put your setup code here, to run once:
-  int result = myFunction(2, 3);
-}
-
-void loop() {
-  // put your main code here, to run repeatedly:
-}
-
-// put function definitions here:
-int myFunction(int x, int y) {
-  return x + y;
-}
->>>>>>> a09ffe4a548a244195ac011eb9b3037031ea023a
