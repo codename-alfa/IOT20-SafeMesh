@@ -1,4 +1,4 @@
-# Leaf 1 (Zona A)
+# Leaf 2 (Zona B)
 Bagian ini merupakan Leaf Node yang melakukan pembacaan sensor-sensor untuk mendeteksi bahaya dari dalam lab dan memberitahukan adanya bahaya menuju node core (Koordinator).
 
 ## Komponen yang digunakan
