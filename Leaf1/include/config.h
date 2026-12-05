@@ -26,7 +26,7 @@
 // Konfigurasi Buzzer
 // ==================================================================================
 #ifndef USE_PASSIVE_BUZZER
-#define USE_PASSIVE_BUZZER false
+#define USE_PASSIVE_BUZZER true
 #endif
 #define BUZZER_TONE_HZ 2200
 
