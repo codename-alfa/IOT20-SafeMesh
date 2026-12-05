@@ -1,4 +1,23 @@
 #include <Arduino.h>
+<<<<<<< HEAD
+
+// put function declarations here:
+int myFunction(int, int);
+
+void setup() {
+  // put your setup code here, to run once:
+  int result = myFunction(2, 3);
+}
+
+void loop() {
+  // put your main code here, to run repeatedly:
+}
+
+// put function definitions here:
+int myFunction(int x, int y) {
+  return x + y;
+}
+=======
 #include <WiFi.h>
 #include <painlessMesh.h>
 #include <DHT.h>
@@ -414,3 +433,4 @@ void loop() {
     // Semua task dijalankan FreeRTOS
     vTaskDelay(pdMS_TO_TICKS(1000));
 }
+>>>>>>> a09ffe4a548a244195ac011eb9b3037031ea023a
