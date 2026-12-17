@@ -42,6 +42,8 @@ static float lastValidTemp = 28.0f;
 static float lastValidHum = 55.0f;
 static uint16_t appliedCpuMhz = 240;
 static bool appliedWifiSleep = false;
+static volatile bool calibTimerDue = false;
+static volatile bool hbTimerDue = false;
 
 /*
   ==================================================================================
@@ -148,22 +150,11 @@ void IRAM_ATTR isrFlameDetected() {
 }
 
 static void onCalibTimer(TimerHandle_t) {
-    if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        sensorLogic.tick(millis());
-        Serial.printf("[%s] calibration done, gasBase=%d\n", ZONE_ID, sensorLogic.getGasBaseline());
-        xSemaphoreGive(xStateMutex);
-    }
+    calibTimerDue = true;
 }
 
 static void onHeartbeatTimer(TimerHandle_t) {
-    HeartbeatMsg hb{};
-    copyFixedStr(hb.nodeId, sizeof(hb.nodeId), NODE_ID_STR);
-    copyFixedStr(hb.role, sizeof(hb.role), "SENSOR");
-    hb.upMs = millis();
-    hb.cpuMhz = appliedCpuMhz;
-    char buf[256];
-    size_t n = encodeHeartbeat(hb, buf, sizeof(buf));
-    enqueueJson(buf, n);
+    hbTimerDue = true;
 }
 
 static void onMeshReceive(uint32_t from, String& msg) {
@@ -304,7 +295,7 @@ static void vTaskSensorRead(void* param) {
 static void vTaskMeshNetwork(void* param) {
     (void)param;
     mesh.setDebugMsgTypes(ERROR | STARTUP | CONNECTION);
-    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_STA);
+    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_STA, MESH_CHANNEL);
     mesh.setContainsRoot(true);
     mesh.onReceive(&onMeshReceive);
 
@@ -324,6 +315,27 @@ static void vTaskMeshNetwork(void* param) {
     while(1){
         mesh.update();
         bool netReady = (mesh.getNodeList().size() > 0);
+
+        if (calibTimerDue) {
+            calibTimerDue = false;
+            if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                sensorLogic.tick(millis());
+                Serial.printf("[%s] calibration done, gasBase=%d\n", ZONE_ID, sensorLogic.getGasBaseline());
+                xSemaphoreGive(xStateMutex);
+            }
+        }
+
+        if (hbTimerDue) {
+            hbTimerDue = false;
+            HeartbeatMsg hb{};
+            copyFixedStr(hb.nodeId, sizeof(hb.nodeId), NODE_ID_STR);
+            copyFixedStr(hb.role, sizeof(hb.role), "SENSOR");
+            hb.upMs = millis();
+            hb.cpuMhz = appliedCpuMhz;
+            char buf[256];
+            size_t n = encodeHeartbeat(hb, buf, sizeof(buf));
+            enqueueJson(buf, n);
+        }
 
         while (xQueueReceive(txQueue, &pkt, 0) == pdTRUE) {
             String payload(pkt.json);
@@ -369,9 +381,13 @@ static void vTaskMeshNetwork(void* param) {
             curOut = sensorLogic.getOutputs();
             xSemaphoreGive(xStateMutex);
         }
+        if (!netReady) {
+            curOut.targetCpuMhz = 240;
+            curOut.wifiSleep = false;
+        }
         applyPowerProfile(curOut);
 
-        vTaskDelay(pdMS_TO_TICKS(15));
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 

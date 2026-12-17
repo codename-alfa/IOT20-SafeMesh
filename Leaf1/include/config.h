@@ -43,7 +43,7 @@
 #define W_GAS 300
 #define C_GAS 700
 #define W_TEMP 38.0f
-#define C_TEMP 45.0f
+#define C_TEMP 50.0f
 
 // ==================================================================================
 // Konfigurasi interval dan timeout

@@ -12,6 +12,7 @@
 static constexpr const char* MESH_PREFIX = "SafeMesh20";
 static constexpr const char* MESH_PASSWORD = "safemesh2026";
 static constexpr uint16_t MESH_PORT = 5555;
+static constexpr uint8_t MESH_CHANNEL = 11;
 
 // ==================================================================================
 // Konfigurasi MQTT Topic
