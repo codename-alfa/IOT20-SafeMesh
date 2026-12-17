@@ -54,6 +54,7 @@ public:
           calibSum_(0),
           calibCount_(0),
           criticalLatched_(false),
+          hardLatched_(false),
           warningActive_(false),
           ackMuted_(false),
           ecoMode_(true),
@@ -101,16 +102,19 @@ public:
             gasDelta_ = (mq2AvgRaw > gasBaseline_) ? (mq2AvgRaw - gasBaseline_) : 0;
         }
 
-        bool gasCrit = !calibrating_ &&
-                       ((gasDelta_ >= cfg_.cGas) || (gasDelta_ >= cfg_.wGas && temp_ >= cfg_.cTemp));
-        bool critNow = flameActive || gasCrit;
+        if (flameActive) {
+            hardLatched_ = true;
+        }
+        bool gasCrit = !calibrating_ && ((gasDelta_ >= cfg_.cGas) || (temp_ >= cfg_.cTemp));
+        bool critNow = flameActive || gasCrit || hardLatched_;
         bool warnNow = !calibrating_ && !critNow && ((gasDelta_ >= cfg_.wGas) || (temp_ >= cfg_.wTemp));
 
         if (critNow) {
             if (!criticalLatched_) {
                 AlertReason r = REASON_GAS;
                 if (flameActive) r = REASON_FLAME;
-                else if (gasDelta_ >= cfg_.wGas && temp_ >= cfg_.cTemp) r = REASON_GAS_TEMP;
+                else if (hardLatched_) r = REASON_PANIC;
+                else if (temp_ >= cfg_.cTemp) r = REASON_GAS_TEMP;
                 queueAlert(r);
             }
             criticalLatched_ = true;
@@ -118,8 +122,12 @@ public:
             ecoMode_ = false;
             cooldownActive_ = false;
         } else if (criticalLatched_) {
+            warningActive_ = warnNow;
             ecoMode_ = false;
-            cooldownActive_ = false;
+            if (!cooldownActive_) {
+                cooldownActive_ = true;
+                cooldownStartMs_ = nowMs;
+            }
         } else if (warnNow) {
             warningActive_ = true;
             ecoMode_ = false;
@@ -138,6 +146,7 @@ public:
     // ==================================================================================
     void onPanicTrigger(uint32_t nowMs) {
         (void)nowMs;
+        hardLatched_ = true;
         criticalLatched_ = true;
         ackMuted_ = false;
         ecoMode_ = false;
@@ -203,9 +212,13 @@ public:
             }
             calibrating_ = false;
         }
-        if (cooldownActive_ && !criticalLatched_ && !warningActive_) {
+        if (cooldownActive_ && !hardLatched_) {
             if (nowMs - cooldownStartMs_ >= cfg_.ecoCooldownMs) {
-                ecoMode_ = true;
+                criticalLatched_ = false;
+                ackMuted_ = false;
+                if (!warningActive_) {
+                    ecoMode_ = true;
+                }
                 cooldownActive_ = false;
             }
         }
@@ -308,6 +321,7 @@ public:
         int64_t calibSum_;
         uint32_t calibCount_;
         bool criticalLatched_;
+        bool hardLatched_;
         bool warningActive_;
         bool ackMuted_;
         bool ecoMode_;
