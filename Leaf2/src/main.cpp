@@ -6,9 +6,6 @@
 #include "shared_protocol.h"
 #include "sensor_logic.h"
 
-// ==================================================================================
-// Definisi format packet
-// ==================================================================================
 struct TxPacket {
     char json[256];
 };
@@ -17,9 +14,6 @@ static Scheduler userScheduler;
 static painlessMesh mesh;
 static DHT dht(PIN_DHT, DHTTYPE);
 
-// ==================================================================================
-// Definisi konfigurasi dan logic sensor
-// ==================================================================================
 static SensorConfig sensorCfg{
     ZONE_ID, W_GAS, C_GAS, W_TEMP, C_TEMP,
     ECO_INTERVAL_MS, EMERG_INTERVAL_MS, CALIB_MS, ECO_COOLDOWN_MS, INT_TIMEOUT_MS
@@ -33,26 +27,15 @@ static TaskHandle_t emergencyTaskHandle = nullptr;
 static TimerHandle_t xCalibTimer = nullptr;
 static TimerHandle_t xHeartbeatTimer = nullptr;
 
-// ==================================================================================
-// Default value system
-// ==================================================================================
 static volatile TickType_t lastPanicTick = 0;
 static volatile TickType_t lastFlameTick = 0;
 static float lastValidTemp = 28.0f;
 static float lastValidHum = 55.0f;
 static uint16_t appliedCpuMhz = 240;
 static bool appliedWifiSleep = false;
+static volatile bool calibTimerDue = false;
+static volatile bool hbTimerDue = false;
 
-/*
-  ==================================================================================
-  Mendaftarkan packet yang akan dikirim ke node lain ke dalam queue
-  ==================================================================================
-  Note: ini dilakukan untuk mencegah hilangnya packet jika jaringan mesh 
-  sedang sibuk dan berpotensi membuat packet hilang begitu saja.
-
-  Namun, jika packet yang didaftarkan terlalu banyak dan sudah melebihi kapasitas 
-  queue, packet yang paling sudah didafakan paling lama akan di drop
-*/ 
 static void enqueueJson(const char* json, size_t len) {
     if (len == 0 || txQueue == nullptr) return;
     TxPacket pkt{};
@@ -64,9 +47,6 @@ static void enqueueJson(const char* json, size_t len) {
     }
 }
 
-// ==================================================================================
-// Konfigurasi Output Buzzer
-// ==================================================================================
 static void setBuzzerOutput(bool on) {
     static bool lastOn = false;
     if (on == lastOn) return;
@@ -82,9 +62,6 @@ static void setBuzzerOutput(bool on) {
 #endif
 }
 
-// ==================================================================================
-// Getter untuk mengecek pembacaan flame sensor
-// ==================================================================================
 static bool isFlamePinActive() {
     int pin = digitalRead(PIN_FLAME_DO);
     return FLAME_ACTIVE_LOW ? (pin == LOW) : (pin == HIGH);
@@ -109,6 +86,7 @@ static void applyLocalPins(const SensorOutputs& out, uint32_t nowMs) {
     digitalWrite(PIN_LED_RED, out.ledRed ? HIGH : LOW);
     setBuzzerOutput(out.buzzerOn);
 }
+
 static void applyPowerProfile(const SensorOutputs& out) {
     if (out.targetCpuMhz != appliedCpuMhz) {
         setCpuFrequencyMhz(out.targetCpuMhz);
@@ -122,9 +100,6 @@ static void applyPowerProfile(const SensorOutputs& out) {
     }
 }
 
-// ==================================================================================
-// Event handler
-// ==================================================================================
 void IRAM_ATTR isrPanicButton() {
     TickType_t now = xTaskGetTickCountFromISR();
     if (now - lastPanicTick < pdMS_TO_TICKS(200)) return;
@@ -148,22 +123,11 @@ void IRAM_ATTR isrFlameDetected() {
 }
 
 static void onCalibTimer(TimerHandle_t) {
-    if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-        sensorLogic.tick(millis());
-        Serial.printf("[%s] calibration done, gasBase=%d\n", ZONE_ID, sensorLogic.getGasBaseline());
-        xSemaphoreGive(xStateMutex);
-    }
+    calibTimerDue = true;
 }
 
 static void onHeartbeatTimer(TimerHandle_t) {
-    HeartbeatMsg hb{};
-    copyFixedStr(hb.nodeId, sizeof(hb.nodeId), NODE_ID_STR);
-    copyFixedStr(hb.role, sizeof(hb.role), "SENSOR");
-    hb.upMs = millis();
-    hb.cpuMhz = appliedCpuMhz;
-    char buf[256];
-    size_t n = encodeHeartbeat(hb, buf, sizeof(buf));
-    enqueueJson(buf, n);
+    hbTimerDue = true;
 }
 
 static void onMeshReceive(uint32_t from, String& msg) {
@@ -211,9 +175,6 @@ static void onMeshReceive(uint32_t from, String& msg) {
     }
 }
 
-// ==================================================================================
-// Task-Task
-// ==================================================================================
 static void vTaskEmergencyTrigger(void* param) {
     (void)param;
     uint32_t bits = 0;
@@ -304,7 +265,7 @@ static void vTaskSensorRead(void* param) {
 static void vTaskMeshNetwork(void* param) {
     (void)param;
     mesh.setDebugMsgTypes(ERROR | STARTUP | CONNECTION);
-    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_STA);
+    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_STA, MESH_CHANNEL);
     mesh.setContainsRoot(true);
     mesh.onReceive(&onMeshReceive);
 
@@ -324,6 +285,27 @@ static void vTaskMeshNetwork(void* param) {
     while(1){
         mesh.update();
         bool netReady = (mesh.getNodeList().size() > 0);
+
+        if (calibTimerDue) {
+            calibTimerDue = false;
+            if (xSemaphoreTake(xStateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                sensorLogic.tick(millis());
+                Serial.printf("[%s] calibration done, gasBase=%d\n", ZONE_ID, sensorLogic.getGasBaseline());
+                xSemaphoreGive(xStateMutex);
+            }
+        }
+
+        if (hbTimerDue) {
+            hbTimerDue = false;
+            HeartbeatMsg hb{};
+            copyFixedStr(hb.nodeId, sizeof(hb.nodeId), NODE_ID_STR);
+            copyFixedStr(hb.role, sizeof(hb.role), "SENSOR");
+            hb.upMs = millis();
+            hb.cpuMhz = appliedCpuMhz;
+            char buf[256];
+            size_t n = encodeHeartbeat(hb, buf, sizeof(buf));
+            enqueueJson(buf, n);
+        }
 
         while (xQueueReceive(txQueue, &pkt, 0) == pdTRUE) {
             String payload(pkt.json);
@@ -369,15 +351,16 @@ static void vTaskMeshNetwork(void* param) {
             curOut = sensorLogic.getOutputs();
             xSemaphoreGive(xStateMutex);
         }
+        if (!netReady) {
+            curOut.targetCpuMhz = 240;
+            curOut.wifiSleep = false;
+        }
         applyPowerProfile(curOut);
 
-        vTaskDelay(pdMS_TO_TICKS(15));
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
-// ==================================================================================
-// Setup
-// ==================================================================================
 void setup() {
     Serial.begin(115200);
     pinMode(PIN_MQ2_AO, INPUT);
@@ -413,6 +396,5 @@ void setup() {
 }
 
 void loop() {
-    // Semua task dijalankan FreeRTOS
     vTaskDelay(pdMS_TO_TICKS(1000));
 }

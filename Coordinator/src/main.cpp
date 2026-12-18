@@ -1,5 +1,4 @@
 #include <Arduino.h>
-<<<<<<< HEAD
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include <tcpip_adapter.h>
@@ -44,12 +43,17 @@ static volatile bool mqttConnectedFlag = false;
 static volatile uint16_t meshNodeCount = 0;
 static volatile bool healthCheckDue = false;
 static bool syncRequestedOnBoot = false;
+static bool syncAppliedOnBoot = false;
 
 static void enqueueMeshJson(const char* json, size_t len) {
     if (len == 0 || meshTxQueue == nullptr) return;
     MeshTxPacket pkt{};
     std::memcpy(pkt.json, json, len < sizeof(pkt.json) ? len : sizeof(pkt.json) - 1);
-    xQueueSend(meshTxQueue, &pkt, 0);
+    if (xQueueSend(meshTxQueue, &pkt, 0) != pdTRUE) {
+        MeshTxPacket dropped{};
+        xQueueReceive(meshTxQueue, &dropped, 0);
+        xQueueSend(meshTxQueue, &pkt, 0);
+    }
 }
 
 static void enqueueMqttJson(const char* topic, const char* json, size_t len) {
@@ -169,21 +173,33 @@ static void onMeshReceive(uint32_t from, String& msg) {
         SyncReqMsg req{};
         if (decodeSyncReq(raw, req) && std::strcmp(req.nodeId, NODE_ID_STR) != 0) {
             SyncSnapshotMsg snap{};
+            bool hasData = false;
             if (xSemaphoreTake(xHealthMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
-                snap = fusion.buildSnapshot();
+                hasData = (fusion.getZone(0).lastSeenMs > 0 || fusion.getZone(1).lastSeenMs > 0 ||
+                           fusion.getState().latched || fusion.getState().manualOverride);
+                if (hasData) {
+                    snap = fusion.buildSnapshot();
+                }
                 xSemaphoreGive(xHealthMutex);
+            }
+            if (hasData) {
                 char buf[384];
                 size_t n = encodeSyncSnapshot(snap, buf, sizeof(buf));
                 enqueueMeshJson(buf, n);
             }
         }
     } else if (t == MSG_SYNC_SNAPSHOT) {
-        SyncSnapshotMsg snap{};
-        if (decodeSyncSnapshot(raw, snap)) {
-            if (xSemaphoreTake(xHealthMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
-                fusion.applySyncSnapshot(snap, now);
-                xSemaphoreGive(xHealthMutex);
-                Serial.println("[ROOT] applied SYNC_SNAPSHOT");
+        if (!syncAppliedOnBoot) {
+            SyncSnapshotMsg snap{};
+            if (decodeSyncSnapshot(raw, snap)) {
+                bool useful = (snap.gasBaseA > 0 || snap.gasBaseB > 0 ||
+                               snap.fusion.sysState != STATE_SAFE || snap.fusion.manualOverride);
+                if (useful && xSemaphoreTake(xHealthMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+                    fusion.applySyncSnapshot(snap, now);
+                    syncAppliedOnBoot = true;
+                    xSemaphoreGive(xHealthMutex);
+                    Serial.println("[ROOT] applied SYNC_SNAPSHOT");
+                }
             }
         }
     }
@@ -272,6 +288,18 @@ static bool tryNonBlockingBrokerProbe(IPAddress& outIp) {
     static uint8_t candidateIdx = 0;
     WiFiClient probe;
 
+    if (STATION_SSID[0] != '\0') {
+        if (WiFi.status() != WL_CONNECTED) return false;
+        IPAddress cfgIp;
+        if (cfgIp.fromString(MQTT_BROKER_IP) &&
+            probe.connect(cfgIp, MQTT_PORT, MQTT_CONNECT_TIMEOUT_MS)) {
+            probe.stop();
+            outIp = cfgIp;
+            return true;
+        }
+        return false;
+    }
+
     if (candidateIdx == 0) {
         IPAddress cfgIp;
         if (cfgIp.fromString(MQTT_BROKER_IP)) {
@@ -350,7 +378,9 @@ static void vTaskLocalPanel(void* param) {
             lastBuzz = buzz;
         }
         digitalWrite(PIN_LED_STATUS, (st.sysState == STATE_SAFE) ? HIGH : LOW);
-        digitalWrite(PIN_LED_ALERT, (st.sysState != STATE_SAFE) ? HIGH : LOW);
+        bool alertLed = (st.sysState == STATE_CRITICAL) ||
+                        (st.sysState == STATE_WARNING && (((now / 500) % 2) == 0));
+        digitalWrite(PIN_LED_ALERT, alertLed ? HIGH : LOW);
 
         if (xSemaphoreTake(xI2CMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
             oled.render(st, zA, zB, ph, !ph.intOnline);
@@ -364,12 +394,20 @@ static void vTaskLocalPanel(void* param) {
 static void vTaskRootBridge(void* param) {
     (void)param;
     mesh.setDebugMsgTypes(ERROR | STARTUP | CONNECTION);
-    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_AP_STA);
+    mesh.init(MESH_PREFIX, MESH_PASSWORD, &userScheduler, MESH_PORT, WIFI_AP_STA, MESH_CHANNEL);
+    if (STATION_SSID[0] != '\0') {
+        mesh.stationManual(STATION_SSID, STATION_PASSWORD);
+        mesh.setHostname("SafeMesh20-Root");
+        Serial.printf("[ROOT] bridge STA -> %s (ch %u)\n", STATION_SSID, MESH_CHANNEL);
+    }
     mesh.setRoot(true);
     mesh.setContainsRoot(true);
     mesh.onReceive(&onMeshReceive);
+    WiFi.setTxPower(WIFI_POWER_19_5dBm);
 
     mqtt.setBufferSize(512);
+    mqtt.setKeepAlive(30);
+    mqtt.setSocketTimeout(2);
     mqtt.setCallback(&onMqttCallback);
     Serial.print("[ROOT] SoftAP IP: ");
     Serial.println(WiFi.softAPIP());
@@ -412,6 +450,10 @@ static void vTaskRootBridge(void* param) {
         if (mqtt.connected()) {
             mqttConnectedFlag = true;
             mqtt.loop();
+            while (xQueueReceive(meshTxQueue, &meshPkt, 0) == pdTRUE) {
+                String payload(meshPkt.json);
+                mesh.sendBroadcast(payload);
+            }
             while (xQueueReceive(mqttTxQueue, &mqttPkt, 0) == pdTRUE) {
                 mqtt.publish(mqttPkt.topic, mqttPkt.json);
             }
@@ -475,22 +517,3 @@ void setup() {
 void loop() {
     vTaskDelay(pdMS_TO_TICKS(1000));
 }
-=======
-
-// put function declarations here:
-int myFunction(int, int);
-
-void setup() {
-  // put your setup code here, to run once:
-  int result = myFunction(2, 3);
-}
-
-void loop() {
-  // put your main code here, to run repeatedly:
-}
-
-// put function definitions here:
-int myFunction(int x, int y) {
-  return x + y;
-}
->>>>>>> a09ffe4a548a244195ac011eb9b3037031ea023a

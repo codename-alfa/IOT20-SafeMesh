@@ -4,9 +4,6 @@
 #include <cstdint>
 #include <cstring>
 
-// ==================================================================================
-// Konfigurasi Sensor dan Sistem
-// ==================================================================================
 struct SensorConfig {
     const char* zoneId;
     int wGas;
@@ -20,9 +17,6 @@ struct SensorConfig {
     uint32_t intTimeoutMs;
 };
 
-// ==================================================================================
-// Output status lokal, daya, dan transmisi sensor
-// ==================================================================================
 struct SensorOutputs {
     uint16_t targetCpuMhz;
     bool wifiSleep;
@@ -36,9 +30,6 @@ struct SensorOutputs {
     bool calibrating;
 };
 
-// ==================================================================================
-// Logic inti node sensor (state, kalibrasi, power, & telemetri)
-// ==================================================================================
 class SensorLogic {
 public:
     explicit SensorLogic(const SensorConfig& cfg)
@@ -54,6 +45,7 @@ public:
           calibSum_(0),
           calibCount_(0),
           criticalLatched_(false),
+          hardLatched_(false),
           warningActive_(false),
           ackMuted_(false),
           ecoMode_(true),
@@ -68,9 +60,6 @@ public:
         std::memset(&pendingAlertMsg_, 0, sizeof(pendingAlertMsg_));
     }
 
-    // ==================================================================================
-    // Mulai fase kalibrasi baseline MQ-2
-    // ==================================================================================
     void startCalibration(uint32_t nowMs) {
         calibrating_ = true;
         calibStartMs_ = nowMs;
@@ -78,9 +67,6 @@ public:
         calibCount_ = 0;
     }
 
-    // ==================================================================================
-    // Proses pembacaan sensor berkala dan evaluasi state (SAFE/WARNING/CRITICAL)
-    // ==================================================================================
     void feedReading(int mq2AvgRaw, bool flameActive, float temp, float hum, uint32_t nowMs) {
         gasRaw_ = mq2AvgRaw;
         flame_ = flameActive;
@@ -101,16 +87,19 @@ public:
             gasDelta_ = (mq2AvgRaw > gasBaseline_) ? (mq2AvgRaw - gasBaseline_) : 0;
         }
 
-        bool gasCrit = !calibrating_ &&
-                       ((gasDelta_ >= cfg_.cGas) || (gasDelta_ >= cfg_.wGas && temp_ >= cfg_.cTemp));
-        bool critNow = flameActive || gasCrit;
+        if (flameActive) {
+            hardLatched_ = true;
+        }
+        bool gasCrit = !calibrating_ && ((gasDelta_ >= cfg_.cGas) || (temp_ >= cfg_.cTemp));
+        bool critNow = flameActive || gasCrit || hardLatched_;
         bool warnNow = !calibrating_ && !critNow && ((gasDelta_ >= cfg_.wGas) || (temp_ >= cfg_.wTemp));
 
         if (critNow) {
             if (!criticalLatched_) {
                 AlertReason r = REASON_GAS;
                 if (flameActive) r = REASON_FLAME;
-                else if (gasDelta_ >= cfg_.wGas && temp_ >= cfg_.cTemp) r = REASON_GAS_TEMP;
+                else if (hardLatched_) r = REASON_PANIC;
+                else if (temp_ >= cfg_.cTemp) r = REASON_GAS_TEMP;
                 queueAlert(r);
             }
             criticalLatched_ = true;
@@ -118,8 +107,12 @@ public:
             ecoMode_ = false;
             cooldownActive_ = false;
         } else if (criticalLatched_) {
+            warningActive_ = warnNow;
             ecoMode_ = false;
-            cooldownActive_ = false;
+            if (!cooldownActive_) {
+                cooldownActive_ = true;
+                cooldownStartMs_ = nowMs;
+            }
         } else if (warnNow) {
             warningActive_ = true;
             ecoMode_ = false;
@@ -133,11 +126,9 @@ public:
         }
     }
 
-    // ==================================================================================
-    // Trigger emergency dari ISR panic button
-    // ==================================================================================
     void onPanicTrigger(uint32_t nowMs) {
         (void)nowMs;
+        hardLatched_ = true;
         criticalLatched_ = true;
         ackMuted_ = false;
         ecoMode_ = false;
@@ -145,12 +136,10 @@ public:
         queueAlert(REASON_PANIC);
     }
 
-    // ==================================================================================
-    // Trigger emergency dari ISR sensor api
-    // ==================================================================================
     void onFlameTrigger(uint32_t nowMs) {
         (void)nowMs;
         flame_ = true;
+        hardLatched_ = true;
         criticalLatched_ = true;
         ackMuted_ = false;
         ecoMode_ = false;
@@ -158,30 +147,25 @@ public:
         queueAlert(REASON_FLAME);
     }
 
-    // ==================================================================================
-    // Catat heartbeat dari node intermediate (kembali ke MODE_NORMAL)
-    // ==================================================================================
     void onIntHeartbeat(uint32_t nowMs) {
         hasIntHeartbeat_ = true;
         lastIntHeartbeatMs_ = nowMs;
         opMode_ = MODE_NORMAL;
     }
 
-    // ==================================================================================
-    // Apply perintah ACK, RESET, atau CALIBRATE_MQ dari mesh
-    // ==================================================================================
     void applyCommand(CmdType cmd, uint32_t nowMs) {
         if (cmd == CMD_ACK) {
             ackMuted_ = true;
         } else if (cmd == CMD_RESET) {
-            bool gasCrit = !calibrating_ &&
-                           ((gasDelta_ >= cfg_.cGas) || (gasDelta_ >= cfg_.wGas && temp_ >= cfg_.cTemp));
+            bool gasCrit = !calibrating_ && ((gasDelta_ >= cfg_.cGas) || (temp_ >= cfg_.cTemp));
             if (flame_ || gasCrit) {
+                hardLatched_ = flame_;
                 criticalLatched_ = true;
                 ecoMode_ = false;
                 cooldownActive_ = false;
                 return;
             }
+            hardLatched_ = false;
             criticalLatched_ = false;
             ackMuted_ = false;
             if (!warningActive_ && !ecoMode_) {
@@ -193,9 +177,6 @@ public:
         }
     }
 
-    // ==================================================================================
-    // Update timer (kalibrasi, eco cooldown, & timeout intermediate)
-    // ==================================================================================
     void tick(uint32_t nowMs) {
         if (calibrating_ && (nowMs - calibStartMs_ >= cfg_.calibDurationMs)) {
             if (calibCount_ > 0) {
@@ -203,9 +184,13 @@ public:
             }
             calibrating_ = false;
         }
-        if (cooldownActive_ && !criticalLatched_ && !warningActive_) {
+        if (cooldownActive_ && !hardLatched_) {
             if (nowMs - cooldownStartMs_ >= cfg_.ecoCooldownMs) {
-                ecoMode_ = true;
+                criticalLatched_ = false;
+                ackMuted_ = false;
+                if (!warningActive_) {
+                    ecoMode_ = true;
+                }
                 cooldownActive_ = false;
             }
         }
@@ -214,17 +199,11 @@ public:
         }
     }
 
-    // ==================================================================================
-    // Getter status kalibrasi, baseline, dan sinkronisasi
-    // ==================================================================================
     int getGasBaseline() const { return gasBaseline_; }
     int getGasDelta() const { return gasDelta_; }
     bool isCalibrating() const { return calibrating_; }
     bool isSynced() const { return synced_; }
 
-    // ==================================================================================
-    // Apply snapshot state dari mesh saat node baru menyala/terhubung ulang
-    // ==================================================================================
     bool applySyncSnapshot(const SyncSnapshotMsg& snap, uint32_t nowMs) {
         (void)nowMs;
         bool isB = (std::strcmp(cfg_.zoneId, "ZONE_B") == 0);
@@ -246,9 +225,6 @@ public:
         return stoppedCalib;
     }
 
-    // ==================================================================================
-    // Ambil paket alert darurat yang menunggu dikirim
-    // ==================================================================================
     bool hasPendingAlert(AlertMsg& out) {
         if (!pendingAlert_) return false;
         out = pendingAlertMsg_;
@@ -256,9 +232,6 @@ public:
         return true;
     }
 
-    // ==================================================================================
-    // Buat paket telemetri secara berkala
-    // ==================================================================================
     TelemetryMsg buildTelemetry() {
         TelemetryMsg m{};
         copyFixedStr(m.zone, sizeof(m.zone), cfg_.zoneId);
@@ -274,9 +247,6 @@ public:
         return m;
     }
 
-    // ==================================================================================
-    // Ambil ringkasan output aktuator, daya CPU, dan interval kirim
-    // ==================================================================================
     SensorOutputs getOutputs() const {
         SensorOutputs out{};
         out.targetCpuMhz = ecoMode_ ? 80 : 240;
@@ -291,39 +261,34 @@ public:
         out.calibrating = calibrating_;
         return out;
     }
-    
-    // ==================================================================================
-    // Private attribute kelas
-    // ==================================================================================
-    private:
-        SensorConfig cfg_;
-        int gasBaseline_;
-        int gasRaw_;
-        int gasDelta_;
-        bool flame_;
-        float temp_;
-        float hum_;
-        bool calibrating_;
-        uint32_t calibStartMs_;
-        int64_t calibSum_;
-        uint32_t calibCount_;
-        bool criticalLatched_;
-        bool warningActive_;
-        bool ackMuted_;
-        bool ecoMode_;
-        bool cooldownActive_;
-        uint32_t cooldownStartMs_;
-        bool hasIntHeartbeat_;
-        uint32_t lastIntHeartbeatMs_;
-        OpMode opMode_;
-        bool pendingAlert_;
-        AlertMsg pendingAlertMsg_;
-        uint32_t seq_;
-        bool synced_;
 
-    // ==================================================================================
-    // Daftarkan pesan alert darurat ke queue dengan sequence number baru
-    // ==================================================================================
+private:
+    SensorConfig cfg_;
+    int gasBaseline_;
+    int gasRaw_;
+    int gasDelta_;
+    bool flame_;
+    float temp_;
+    float hum_;
+    bool calibrating_;
+    uint32_t calibStartMs_;
+    int64_t calibSum_;
+    uint32_t calibCount_;
+    bool criticalLatched_;
+    bool hardLatched_;
+    bool warningActive_;
+    bool ackMuted_;
+    bool ecoMode_;
+    bool cooldownActive_;
+    uint32_t cooldownStartMs_;
+    bool hasIntHeartbeat_;
+    uint32_t lastIntHeartbeatMs_;
+    OpMode opMode_;
+    bool pendingAlert_;
+    AlertMsg pendingAlertMsg_;
+    uint32_t seq_;
+    bool synced_;
+
     void queueAlert(AlertReason reason) {
         copyFixedStr(pendingAlertMsg_.zone, sizeof(pendingAlertMsg_.zone), cfg_.zoneId);
         pendingAlertMsg_.reason = reason;

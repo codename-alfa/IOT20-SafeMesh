@@ -5,28 +5,16 @@
 #include <cstddef>
 #include <cstring>
 
-// ==================================================================================
-// Konfigurasi Mesh
-// ==================================================================================
-
 static constexpr const char* MESH_PREFIX = "SafeMesh20";
 static constexpr const char* MESH_PASSWORD = "safemesh2026";
 static constexpr uint16_t MESH_PORT = 5555;
-
-// ==================================================================================
-// Konfigurasi MQTT Topic
-// ==================================================================================
+static constexpr uint8_t MESH_CHANNEL = 11;
 
 static constexpr const char* TOPIC_TELEMETRY = "safemesh/telemetry";
 static constexpr const char* TOPIC_FUSION = "safemesh/fusion";
 static constexpr const char* TOPIC_ALERT = "safemesh/alert";
 static constexpr const char* TOPIC_HEALTH = "safemesh/health";
 static constexpr const char* TOPIC_CMD = "safemesh/cmd";
-
-
-// ==================================================================================
-// Enum untuk State
-// ==================================================================================
 
 enum MsgType : uint8_t {
     MSG_UNKNOWN = 0,
@@ -76,9 +64,6 @@ enum AlertReason : uint8_t {
     REASON_GAS_TEMP,
     REASON_NODE_FAULT
 };
-// ==================================================================================
-// Struct untuk enkapsulasi data pesan yang akan dikirim ke node lain
-// ==================================================================================
 
 struct TelemetryMsg {
     char zone[8];
@@ -161,7 +146,6 @@ struct MqttAlertMsg {
     uint32_t seq;
 };
 
-// Helper function
 inline void copyFixedStr(char* dst, size_t cap, const char* src) {
     if (!dst || cap == 0) return;
     if (!src) {
@@ -172,11 +156,6 @@ inline void copyFixedStr(char* dst, size_t cap, const char* src) {
     dst[cap - 1] = '\0';
 }
 
-// ==================================================================================
-// Translate state dari enum ke string atau sebaliknya
-// ==================================================================================
-
-// System State
 inline const char* sysStateToStr(SysState s) {
     switch (s) {
         case STATE_SAFE: return "SAFE";
@@ -193,7 +172,6 @@ inline SysState strToSysState(const char* s) {
     return STATE_SAFE;
 }
 
-// Arah evakuasi
 inline const char* evacDirToStr(EvacDir d) {
     switch (d) {
         case EVAC_NONE: return "EVAC_NONE";
@@ -212,7 +190,6 @@ inline EvacDir strToEvacDir(const char* s) {
     return EVAC_NONE;
 }
 
-// Operation Mode
 inline const char* opModeToStr(OpMode m) {
     switch (m) {
         case MODE_NORMAL: return "NORMAL";
@@ -231,7 +208,6 @@ inline OpMode strToOpMode(const char* s) {
     return MODE_NORMAL;
 }
 
-// Tipe Command yang diterima
 inline const char* cmdTypeToStr(CmdType c) {
     switch (c) {
         case CMD_ACK: return "ACK";
@@ -253,7 +229,6 @@ inline CmdType strToCmdType(const char* s) {
     return CMD_NONE;
 }
 
-// Alert Reason
 inline const char* alertReasonToStr(AlertReason r) {
     switch (r) {
         case REASON_PANIC: return "PANIC";
@@ -275,7 +250,6 @@ inline AlertReason strToAlertReason(const char* s) {
     return REASON_NONE;
 }
 
-// Tipe pesan yang diterima
 inline const char* msgTypeToStr(MsgType t) {
     switch (t) {
         case MSG_TELEMETRY: return "TELEMETRY";
@@ -301,11 +275,6 @@ inline MsgType strToMsgType(const char* s) {
     return MSG_UNKNOWN;
 }
 
-// ==================================================================================
-// Encode / Decode pesan JSON
-// ==================================================================================
-
-// Cek tipe pesan
 inline MsgType peekMsgType(const char* json) {
     if (!json || json[0] == '\0') return MSG_UNKNOWN;
     JsonDocument doc;
@@ -320,7 +289,6 @@ inline size_t serializeDoc(const JsonDocument& doc, char* buf, size_t cap) {
     return serializeJson(doc, buf, cap);
 }
 
-// Pesan Telemetry
 inline size_t encodeTelemetry(const TelemetryMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_TELEMETRY);
@@ -356,7 +324,6 @@ inline bool decodeTelemetry(const char* json, TelemetryMsg& out) {
     return true;
 }
 
-// Pesan alert
 inline size_t encodeAlert(const AlertMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_ALERT);
@@ -382,8 +349,6 @@ inline bool decodeAlert(const char* json, AlertMsg& out) {
     return out.reason != REASON_NONE;
 }
 
-
-// Fusion
 inline void writeFusionFields(JsonObject obj, const FusionStateMsg& m) {
     obj["sysState"] = sysStateToStr(m.sysState);
     obj["zoneA"] = sysStateToStr(m.zoneA);
@@ -426,7 +391,6 @@ inline bool decodeFusionState(const char* json, FusionStateMsg& out) {
     return readFusionFields(doc.as<JsonObjectConst>(), out);
 }
 
-// Heartbeat
 inline size_t encodeHeartbeat(const HeartbeatMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_HEARTBEAT);
@@ -450,7 +414,6 @@ inline bool decodeHeartbeat(const char* json, HeartbeatMsg& out) {
     return true;
 }
 
-// Command
 inline size_t encodeCommand(const CommandMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_COMMAND);
@@ -470,7 +433,6 @@ inline bool decodeCommand(const char* json, CommandMsg& out) {
     return true;
 }
 
-// Request Simkronisasi
 inline size_t encodeSyncReq(const SyncReqMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_SYNC_REQ);
@@ -490,7 +452,6 @@ inline bool decodeSyncReq(const char* json, SyncReqMsg& out) {
     return true;
 }
 
-// Snapshot sinkronisasi 
 inline size_t encodeSyncSnapshot(const SyncSnapshotMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["type"] = msgTypeToStr(MSG_SYNC_SNAPSHOT);
@@ -512,7 +473,6 @@ inline bool decodeSyncSnapshot(const char* json, SyncSnapshotMsg& out) {
     return true;
 }
 
-// Health
 inline size_t encodeHealth(const HealthMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["zoneAOnline"] = m.zoneAOnline;
@@ -546,7 +506,6 @@ inline bool decodeHealth(const char* json, HealthMsg& out) {
     return true;
 }
 
-// MQTT Alert
 inline size_t encodeMqttAlert(const MqttAlertMsg& m, char* buf, size_t cap) {
     JsonDocument doc;
     doc["zone"] = m.zone;
