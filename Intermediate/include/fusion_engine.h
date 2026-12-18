@@ -31,6 +31,9 @@ struct ZoneRuntime {
     uint32_t firstSeq;
     uint32_t rxCount;
     bool criticalLatched;
+    bool hardLatched;
+    bool critCooldownActive;
+    uint32_t critCooldownStartMs;
     SysState state;
 };
 
@@ -76,11 +79,11 @@ public:
             lastReason_ = REASON_FLAME;
         } else if (msg.gasDelta >= cfg_.cGas) {
             lastReason_ = REASON_GAS;
-        } else if (msg.gasDelta >= cfg_.wGas && msg.temp >= cfg_.cTemp) {
+        } else if (msg.temp >= cfg_.cTemp) {
             lastReason_ = REASON_GAS_TEMP;
         }
 
-        evaluateZoneLive(z);
+        evaluateZoneLive(z, nowMs);
         recompute(nowMs);
     }
 
@@ -96,8 +99,12 @@ public:
         trackSeq(z, msg.seq);
         if (msg.reason == REASON_PANIC) {
             z.panic = true;
+            z.hardLatched = true;
+        } else if (msg.reason == REASON_FLAME || msg.flame) {
+            z.hardLatched = true;
         }
         z.criticalLatched = true;
+        z.critCooldownActive = false;
         z.state = STATE_CRITICAL;
         lastReason_ = msg.reason;
         recompute(nowMs);
@@ -116,8 +123,10 @@ public:
             critActiveForTimer_ = false;
             for (int i = 0; i < 2; ++i) {
                 zones_[i].criticalLatched = false;
+                zones_[i].hardLatched = false;
+                zones_[i].critCooldownActive = false;
                 zones_[i].panic = false;
-                evaluateZoneLive(zones_[i]);
+                evaluateZoneLive(zones_[i], nowMs);
             }
             recompute(nowMs);
         } else if (cmd == CMD_OVERRIDE_FAN) {
@@ -165,8 +174,18 @@ public:
             if (zones_[i].online && (nowMs - zones_[i].lastSeenMs > cfg_.sensorTimeoutMs)) {
                 zones_[i].online = false;
             }
+            if (zones_[i].criticalLatched && !zones_[i].hardLatched &&
+                zones_[i].critCooldownActive && (nowMs - zones_[i].critCooldownStartMs >= 5000)) {
+                zones_[i].criticalLatched = false;
+                zones_[i].critCooldownActive = false;
+                evaluateZoneLive(zones_[i], nowMs);
+            }
         }
         recompute(nowMs);
+        if (cachedState_.sysState == STATE_SAFE) {
+            ack_ = false;
+            escalated_ = false;
+        }
         if (cachedState_.sysState == STATE_CRITICAL && !ack_) {
             if (!critActiveForTimer_) {
                 critActiveForTimer_ = true;
@@ -292,13 +311,20 @@ private:
         z.lastSeq = seq;
     }
 
-    void evaluateZoneLive(ZoneRuntime& z) {
-        bool critLive = z.flame || z.panic || (z.gasDelta >= cfg_.cGas) ||
-                        (z.gasDelta >= cfg_.wGas && z.temp >= cfg_.cTemp);
+    void evaluateZoneLive(ZoneRuntime& z, uint32_t nowMs) {
+        if (z.flame || z.panic) {
+            z.hardLatched = true;
+        }
+        bool critLive = z.flame || z.panic || z.hardLatched || (z.gasDelta >= cfg_.cGas) || (z.temp >= cfg_.cTemp);
         if (critLive) {
             z.criticalLatched = true;
-        }
-        if (z.criticalLatched) {
+            z.critCooldownActive = false;
+            z.state = STATE_CRITICAL;
+        } else if (z.criticalLatched) {
+            if (!z.critCooldownActive) {
+                z.critCooldownActive = true;
+                z.critCooldownStartMs = nowMs;
+            }
             z.state = STATE_CRITICAL;
         } else if (z.gasDelta >= cfg_.wGas || z.temp >= cfg_.wTemp) {
             z.state = STATE_WARNING;
@@ -326,8 +352,8 @@ private:
         cachedState_.zoneA = sA;
         cachedState_.zoneB = sB;
         cachedState_.evacDir = dir;
-        cachedState_.fan = overrideFanActive_ ? overrideFanVal_ : (sys != STATE_SAFE);
-        cachedState_.servo = overrideServoActive_ ? overrideServoDeg_ : (sys == STATE_CRITICAL ? 150 : 0);
+        cachedState_.fan = overrideFanActive_ ? overrideFanVal_ : (sys == STATE_CRITICAL);
+        cachedState_.servo = overrideServoActive_ ? overrideServoDeg_ : (sys != STATE_SAFE ? 150 : 0);
         cachedState_.ack = ack_;
         cachedState_.latched = zones_[0].criticalLatched || zones_[1].criticalLatched;
         cachedState_.manualOverride = overrideFanActive_ || overrideServoActive_;
